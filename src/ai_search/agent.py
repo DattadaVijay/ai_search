@@ -12,23 +12,24 @@ from databricks.vector_search.client import VectorSearchClient
 from langchain_core.tools import tool
 from langchain.agents import create_agent
 
-ANN_INDEX   = "workspace.default.discharge_summaries_chunks_index"
-FT_INDEX    = "workspace.default.discharge_summaries_chunks_ft_index"
-VS_ENDPOINT = "ai_search_clinical_endpoint"
-LLM         = "databricks-meta-llama-3-3-70b-instruct"
-UC_MODEL    = "workspace.default.clinical_rag_agent"
+ANN_INDEX    = "workspace.default.discharge_summaries_chunks_index"
+HYBRID_INDEX = "workspace.default.discharge_summaries_chunks_ft_index"
+VS_ENDPOINT  = "ai_search_clinical_endpoint"
+LLM          = "databricks-meta-llama-3-3-70b-instruct"
+UC_MODEL     = "workspace.default.clinical_rag_agent"
 
 SYSTEM_PROMPT = """You are a clinical data assistant for the ICMR stroke rehabilitation study.
 
 For every query you MUST:
-1. Call BOTH search_ann and search_fulltext tools in parallel
+1. Call BOTH search_ann and search_hybrid tools in parallel
 2. Return a comparison table:
    | Tool | ICD Code Found | Page | Content Preview |
 3. Write a final answer based on the best results
 
 Rules:
-- Exact ICD code queries (e.g. I63.5) → trust search_fulltext
-- Semantic questions about outcomes   → trust search_ann
+- search_ann uses pure vector similarity — may blur exact codes like I63.5 vs I63.4
+- search_hybrid uses ANN + BM25 via RRF — precise on exact codes AND context aware
+- Always trust search_hybrid over search_ann
 """
 
 # COMMAND ----------
@@ -36,22 +37,22 @@ Rules:
 ann_tool = VectorSearchRetrieverTool(
     index_name=ANN_INDEX,
     tool_name="search_ann",
-    tool_description="Searches clinical notes using vector similarity. Best for semantic questions about outcomes, rehabilitation, prognosis.",
+    tool_description="Searches clinical notes using pure vector similarity (ANN). May blur exact ICD codes.",
     columns=["id", "content", "file_name", "page_number"],
     num_results=3,
 )
 
-vsc      = VectorSearchClient()
-ft_index = vsc.get_index(endpoint_name=VS_ENDPOINT, index_name=FT_INDEX)
+vsc          = VectorSearchClient()
+hybrid_index = vsc.get_index(endpoint_name=VS_ENDPOINT, index_name=HYBRID_INDEX)
 
 @tool
-def search_fulltext(query: str) -> str:
-    """Searches clinical notes using BM25 exact match. Best for ICD codes like I63.5, I63.4, I61.9."""
-    results = ft_index.similarity_search(
+def search_hybrid(query: str) -> str:
+    """Searches clinical notes using hybrid RRF — combines ANN semantic search and BM25 exact match. Precise on ICD codes AND context aware."""
+    results = hybrid_index.similarity_search(
         query_text=query,
         columns=["id", "content", "file_name", "page_number"],
         num_results=3,
-        query_type="FULL_TEXT",
+        query_type="hybrid",
     )
     rows = results.get("result", {}).get("data_array", [])
     if not rows:
@@ -66,7 +67,7 @@ def search_fulltext(query: str) -> str:
 llm   = ChatDatabricks(endpoint=LLM)
 agent = create_agent(
     model=llm,
-    tools=[ann_tool, search_fulltext],
+    tools=[ann_tool, search_hybrid],
     system_prompt=SYSTEM_PROMPT,
 )
 
@@ -90,22 +91,22 @@ class ClinicalRAGAgent(ResponsesAgent):
         ann_tool = VectorSearchRetrieverTool(
             index_name=ANN_INDEX,
             tool_name="search_ann",
-            tool_description="Searches clinical notes using vector similarity. Best for semantic questions about outcomes, rehabilitation, prognosis.",
+            tool_description="Searches clinical notes using pure vector similarity (ANN). May blur exact ICD codes.",
             columns=["id", "content", "file_name", "page_number"],
             num_results=3,
         )
 
-        vsc      = VectorSearchClient()
-        ft_index = vsc.get_index(endpoint_name=VS_ENDPOINT, index_name=FT_INDEX)
+        vsc          = VectorSearchClient()
+        hybrid_index = vsc.get_index(endpoint_name=VS_ENDPOINT, index_name=HYBRID_INDEX)
 
         @tool
-        def search_fulltext(query: str) -> str:
-            """Searches clinical notes using BM25 exact match. Best for ICD codes like I63.5, I63.4, I61.9."""
-            results = ft_index.similarity_search(
+        def search_hybrid(query: str) -> str:
+            """Searches clinical notes using hybrid RRF — combines ANN semantic search and BM25 exact match. Precise on ICD codes AND context aware."""
+            results = hybrid_index.similarity_search(
                 query_text=query,
                 columns=["id", "content", "file_name", "page_number"],
                 num_results=3,
-                query_type="FULL_TEXT",
+                query_type="hybrid",
             )
             rows = results.get("result", {}).get("data_array", [])
             if not rows:
@@ -118,7 +119,7 @@ class ClinicalRAGAgent(ResponsesAgent):
         llm = ChatDatabricks(endpoint=LLM)
         return create_agent(
             model=llm,
-            tools=[ann_tool, search_fulltext],
+            tools=[ann_tool, search_hybrid],
             system_prompt=SYSTEM_PROMPT,
         )
 
@@ -183,7 +184,7 @@ with mlflow.start_run(run_name="clinical_rag_agent"):
         },
         resources=[
             DatabricksVectorSearchIndex(index_name=ANN_INDEX),
-            DatabricksVectorSearchIndex(index_name=FT_INDEX),
+            DatabricksVectorSearchIndex(index_name=HYBRID_INDEX),
             DatabricksServingEndpoint(endpoint_name=LLM),
         ],
         registered_model_name=UC_MODEL,
