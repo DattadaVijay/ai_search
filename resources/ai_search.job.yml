@@ -1,0 +1,28 @@
+resources:
+  jobs:
+    chunk_documents:
+      name: "chunk_documents_${bundle.target}"
+      tasks:
+        - task_key: chunk_and_write
+          notebook_task:
+            notebook_path: ../src/ai_search/chunking.py
+          environment_key: default_env
+
+        - task_key: model_serving
+          notebook_task:
+            notebook_path: ../src/ai_search/agent.py
+          environment_key: default_env
+
+      environments:
+        - environment_key: default_env
+          spec:
+            client: "5"
+            dependencies:
+              - "databricks-vectorsearch"
+              - "databricks-langchain"
+              - "langchain"
+              - "langchain-community"
+              - "langchain-text-splitters"
+              - "pypdf"
+              - "mlflow"
+              - "langgraph>=1.2.0"

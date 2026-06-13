@@ -1,0 +1,38 @@
+resources:
+
+  model_serving_endpoints:
+    clinical_rag_agent_endpoint:
+      name: "clinical-rag-agent-endpoint"
+      config:
+        served_entities:
+          - entity_name: "workspace.default.clinical_rag_agent"
+            entity_version: "6"
+            workload_size: "Small"
+            scale_to_zero_enabled: true
+  vector_search_endpoints:
+    ai_search_endpoint:
+      name: ai_search_clinical_endpoint
+      endpoint_type: STORAGE_OPTIMIZED
+
+  vector_search_indexes:
+    ann_index:
+      name: workspace.default.discharge_summaries_chunks_index
+      endpoint_name: ${resources.vector_search_endpoints.ai_search_endpoint.name}
+      primary_key: id
+      index_type: DELTA_SYNC
+      delta_sync_index_spec:
+        source_table: workspace.default.discharge_summaries_chunks
+        pipeline_type: TRIGGERED
+        embedding_source_columns:
+          - name: content
+            embedding_model_endpoint_name: databricks-gte-large-en
+
+    fulltext_index:
+      name: workspace.default.discharge_summaries_chunks_ft_index
+      endpoint_name: ${resources.vector_search_endpoints.ai_search_endpoint.name}
+      primary_key: id
+      index_type: DELTA_SYNC
+      index_subtype: FULL_TEXT
+      delta_sync_index_spec:
+        source_table: workspace.default.discharge_summaries_chunks
+        pipeline_type: TRIGGERED
